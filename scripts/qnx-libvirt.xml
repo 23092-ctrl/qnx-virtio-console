@@ -1,0 +1,35 @@
+<!-- QNX 8.0 (mkqnximage image in ~/qnx-vm) as a libvirt domain in the user session
+     (virsh -c qemu:///session). libvirt adds the virtio-serial controller and the guest agent
+     channel itself; devc-virtio-console and qnx-ga on QNX answer it. ssh -p 2222 root@localhost. -->
+<domain type='kvm' xmlns:qemu='http://libvirt.org/schemas/domain/qemu/1.0'>
+  <name>qnx</name>
+  <memory unit='MiB'>1024</memory>
+  <vcpu>2</vcpu>
+  <os>
+    <type arch='x86_64' machine='pc'>hvm</type>
+    <kernel>HOME/qnx-vm/output/ifs.bin</kernel>
+  </os>
+  <!-- QNX routes interrupts with the ACPI tables: libvirt only provides them on request. -->
+  <features><acpi/><apic/></features>
+  <cpu mode='host-passthrough'/>
+  <devices>
+    <disk type='file' device='disk'>
+      <driver name='qemu' type='vmdk'/>
+      <source file='HOME/qnx-vm/output/disk-qemu.vmdk'/>
+      <target dev='hda' bus='ide'/>
+    </disk>
+    <channel type='unix'>
+      <target type='virtio' name='org.qemu.guest_agent.0'/>
+    </channel>
+    <serial type='file'>
+      <source path='HOME/qnx-vm/console-libvirt.log'/>
+    </serial>
+    <video><model type='none'/></video>
+  </devices>
+  <qemu:commandline>
+    <qemu:arg value='-netdev'/>
+    <qemu:arg value='user,id=n0,hostfwd=tcp::2222-:22'/>
+    <qemu:arg value='-device'/>
+    <qemu:arg value='virtio-net-pci,netdev=n0,addr=0x10'/>
+  </qemu:commandline>
+</domain>
