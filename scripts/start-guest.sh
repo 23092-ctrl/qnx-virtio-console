@@ -9,6 +9,9 @@ scp -q -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/
 	"$ROOT"/build/devc-virtio-console root@localhost:/tmp/dvc.new
 scp -q -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -P 2222 \
 	"$ROOT"/build/qnx-ga root@localhost:/tmp/qga.new
+[ -x "$ROOT"/build/vport-test ] && scp -q -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+	-P 2222 "$ROOT"/build/vport-test root@localhost:/tmp/vport-test.new
 "${SSH[@]}" 'cd /tmp && mv -f dvc.new devc-virtio-console && mv -f qga.new qnx-ga &&
+	{ [ -f vport-test.new ] && mv -f vport-test.new vport-test; true; } &&
 	nohup ./devc-virtio-console > vc.log 2>&1 & sleep 1;
 	nohup /tmp/qnx-ga > /tmp/ga.log 2>&1 & sleep 0.5; cat /tmp/vc.log /tmp/ga.log'

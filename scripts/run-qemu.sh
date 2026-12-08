@@ -10,7 +10,7 @@ kvm=(-cpu max)
 [ -w /dev/kvm ] && kvm=(-enable-kvm -cpu host)
 rm -f "$VM"/qga.sock "$VM"/test.sock
 qemu-system-x86_64 "${kvm[@]}" -smp 2 -m 1G \
-	-kernel output/ifs.bin -drive file=output/disk-qemu.vmdk,if=ide,id=drv0 \
+	-kernel output/ifs.bin -drive file=output/disk-qemu,format=raw,if=ide,id=drv0 \
 	-netdev user,id=net0,hostfwd=tcp::2222-:22 -device virtio-net-pci,netdev=net0 \
 	-device virtio-serial-pci,id=vser0,disable-legacy=on \
 	-chardev socket,id=qga0,path="$VM/qga.sock",server=on,wait=off \

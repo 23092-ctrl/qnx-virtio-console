@@ -73,6 +73,11 @@ typedef struct {
 	uint32_t notify_mult;
 	pci_irq_t irq;            /* -1 if none */
 	uint64_t features;        /* negotiated */
+	bool try_msix;            /* set by the caller before vdev_open() */
+	bool msix;                /* interrupts via MSI-X vector 0, else INTx */
+	char msix_why[96];        /* why MSI-X was not used */
+	int msix_vectors;         /* vectors the PCI server allocated */
+	int vector_refused;       /* queues whose MSI-X vector the device refused */
 } vdev_t;
 
 /* Finds the n-th device with this device id, attaches to it and maps its virtio structures. */
@@ -89,6 +94,8 @@ uint8_t vdev_isr(vdev_t *d); /* reading acknowledges the interrupt */
 void vq_post_rx(virtq_t *q, uint16_t id);
 /* Transmit queues: copy `len` bytes into a free buffer and post it; -1 if no buffer is free. */
 int vq_send(virtq_t *q, const void *data, size_t len);
+/* Next completed buffer without consuming it: its id and *len, or -1 if none. */
+int vq_peek_used(virtq_t *q, uint32_t *len);
 /* Next completed buffer: returns its id and sets *len, or -1 if none. Transmit queues return
  * the descriptor to the free list. */
 int vq_next_used(virtq_t *q, uint32_t *len, bool is_tx);

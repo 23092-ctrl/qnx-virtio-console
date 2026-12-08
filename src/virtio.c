@@ -9,6 +9,9 @@
 #include <sys/mman.h>
 #include <sys/neutrino.h>
 
+#include <stdlib.h>
+#include <pci/cap_msix.h>
+
 #include "virtio.h"
 
 #define VIRTIO_VID 0x1af4
@@ -56,11 +59,15 @@ static void *dma_alloc(size_t len, uint64_t *phys)
 
 int vdev_open(vdev_t *d, pci_did_t did, unsigned n)
 {
+	bool try_msix = d->try_msix;
 	memset(d, 0, sizeof *d);
+	d->try_msix = try_msix;
 	d->irq = -1;
 	/* The x86 PCI hardware module reads configuration space with in/out instructions. */
 	if (ThreadCtl(_NTO_TCTL_IO, 0) == -1)
 		return -1;
+	/* libpci loads its capability modules (MSI-X, ...) from here; mkqnximage puts them in the IFS. */
+	setenv("PCI_CAP_MODULE_DIR", "/proc/boot", 0);
 	d->bdf = pci_device_find(n, VIRTIO_VID, did, PCI_CCODE_ANY);
 	if (d->bdf == PCI_BDF_NONE) {
 		errno = ENODEV;
@@ -121,6 +128,30 @@ int vdev_open(vdev_t *d, pci_did_t did, unsigned n)
 	pci_device_read_cmd(d->bdf, &cmd);
 	cmd = (pci_cmd_t)((cmd | PCI_CMD_MEM | PCI_CMD_MASTER) & ~PCI_CMD_INTX_OFF);
 	pci_device_write_cmd(d->hdl, cmd, NULL);
+
+	/* Interrupts: one MSI-X vector for every queue if the device has MSI-X (no shared line,
+	 * as Linux's virtio drivers do), else the legacy INTx line. */
+	int_t msix = d->try_msix ? pci_device_find_capid(d->bdf, 0x11) : -1;
+	pci_cap_t cap = NULL;
+	pci_err_t e = PCI_ERR_OK;
+	const char *step = d->try_msix ? "no MSI-X capability" : "off";
+	if (msix >= 0 && (step = "read_cap", e = pci_device_read_cap(d->bdf, &cap, (uint_t)msix)) == PCI_ERR_OK &&
+	    (step = "cap_enable", e = pci_device_cfg_cap_enable(d->hdl, pci_reqType_e_MANDATORY, cap)) == PCI_ERR_OK) {
+		int_t n = 64;
+		pci_irq_t irqs[64];
+		step = "read_irq";
+		if ((e = pci_device_read_irq(d->hdl, &n, irqs)) == PCI_ERR_OK && n > 0) {
+			d->irq = irqs[0]; /* every queue is told to use vector 0 */
+			d->msix_vectors = n;
+			d->msix = true;
+			cap_msix_unmask_irq_all(d->hdl, cap);
+			return 0;
+		}
+	}
+	if (d->try_msix)
+		snprintf(d->msix_why, sizeof d->msix_why, "%s: %s", step, msix >= 0 ? pci_strerror(e) : "absent");
+	else
+		snprintf(d->msix_why, sizeof d->msix_why, "off, -x to try it");
 
 	int_t nirq = 1;
 	pci_irq_t irq;
@@ -200,7 +231,9 @@ int vq_setup(vdev_t *d, virtq_t *q, uint16_t index)
 	w64(d, C_QDESC, rphys);
 	w64(d, C_QDRIVER, rphys + sizeof(struct vq_desc) * VQ_SIZE);
 	w64(d, C_QDEVICE, rphys + 4096);
-	R16(C_QMSIX) = NO_VECTOR;
+	R16(C_QMSIX) = d->msix ? 0 : NO_VECTOR; /* every queue signals MSI-X vector 0 */
+	if (d->msix && R16(C_QMSIX) != 0) /* the device refuses a vector by reading back NO_VECTOR */
+		d->vector_refused++;
 	q->notify = (volatile uint16_t *)(d->notify_base + (uint32_t)R16(C_QNOTIFYOFF) * d->notify_mult);
 	R16(C_QENABLE) = 1;
 	q->enabled = true;
@@ -238,6 +271,17 @@ int vq_send(virtq_t *q, const void *data, size_t len)
 	q->desc[id].next = 0;
 	publish(q, id);
 	return id;
+}
+
+int vq_peek_used(virtq_t *q, uint32_t *len)
+{
+	if (!q->enabled || q->last_used == q->used->idx)
+		return -1;
+	__sync_synchronize();
+	struct vq_used_elem e = q->used->ring[q->last_used % VQ_SIZE];
+	if (len)
+		*len = e.len;
+	return e.id < VQ_SIZE ? (int)e.id : -1;
 }
 
 int vq_next_used(virtq_t *q, uint32_t *len, bool is_tx)

@@ -6,7 +6,7 @@
  * host. One thread, one dispatch loop: client messages, and the device interrupt delivered as
  * a pulse (InterruptAttachEvent), plus a slow timer pulse in case no interrupt is available.
  *
- *   devc-virtio-console [-v] [-d device-index]
+ *   devc-virtio-console [-v] [-x] [-d device-index]      (-x: try MSI-X instead of INTx)
  *
  * Protocol: VIRTIO 1.2, 5.3 Console Device (multiport). Queues: 0/1 port 0 receive/transmit,
  * 2/3 control receive/transmit, then 4+2(n-1) / 5+2(n-1) for port n >= 1.
@@ -28,7 +28,8 @@
 
 #define F_MULTIPORT 1
 #define MAX_PORTS 8
-#define RXBUF 16384 /* per-port receive ring */
+#define RXBUF (256 * 1024) /* per-port receive ring */
+#define READ_MAX 65536       /* most bytes one read() returns */
 #define MAX_WAIT 8  /* blocked readers per port */
 
 /* Control message events (5.3.6.2). */
@@ -44,7 +45,7 @@ struct ctrl {
 } __attribute__((packed));
 
 typedef struct {
-	int rcvid;
+	rcvid_t rcvid; /* 64-bit on QNX 8: an int would truncate it */
 	size_t nbytes;
 } waiter_t;
 
@@ -88,6 +89,7 @@ static void logv(const char *fmt, ...)
 	vfprintf(stderr, fmt, ap);
 	va_end(ap);
 	fputc('\n', stderr);
+	fflush(stderr);
 }
 
 static port_t *port_of_attr(iofunc_attr_t *a)
@@ -195,7 +197,7 @@ static void wake_readers(port_t *p)
 	while (p->n_waiting > 0 && p->count > 0) {
 		waiter_t w = p->waiting[0];
 		memmove(p->waiting, p->waiting + 1, (size_t)--p->n_waiting * sizeof *p->waiting);
-		uint8_t tmp[VQ_BUF_SIZE];
+		static uint8_t tmp[READ_MAX];
 		size_t n = ring_take(p, tmp, w.nbytes < sizeof tmp ? w.nbytes : sizeof tmp);
 		MsgReply(w.rcvid, (long)n, tmp, n);
 	}
@@ -217,8 +219,14 @@ static void service_queues(void)
 		port_t *p = &ports[i];
 		if (!p->present)
 			continue;
-		bool got = false;
-		while ((id = vq_next_used(&p->rx, &len, false)) >= 0) {
+		bool got = true;
+		while (got) { /* waking readers frees room: take more until nothing moves */
+		got = false;
+		/* Flow control: take a buffer from the device only when the ring has room for all of
+		 * it. Otherwise it stays with the device, which stops sending until a reader drains
+		 * the ring (io_read calls service_queues again). */
+		while ((id = vq_peek_used(&p->rx, &len)) >= 0 && p->count + len <= RXBUF) {
+			vq_next_used(&p->rx, &len, false);
 			const uint8_t *b = p->rx.bufs + (size_t)id * VQ_BUF_SIZE;
 			for (uint32_t k = 0; k < len && p->count < RXBUF; k++) {
 				p->ring[(p->head + p->count) % RXBUF] = b[k];
@@ -230,7 +238,10 @@ static void service_queues(void)
 		}
 		if (got) {
 			vq_kick(&p->rx);
+			size_t before = p->count;
 			wake_readers(p);
+			got = p->count < before; /* readers took data: there may be room now */
+		}
 		}
 		while (vq_next_used(&p->tx, &len, true) >= 0)
 			;
@@ -241,7 +252,8 @@ static int on_irq(message_context_t *ctp, int code, unsigned flags, void *handle
 {
 	(void)ctp, (void)code, (void)flags, (void)handle;
 	interrupts++;
-	vdev_isr(&dev); /* reading the ISR status acknowledges the interrupt */
+	if (!dev.msix)
+		vdev_isr(&dev); /* INTx: reading the ISR status acknowledges the interrupt */
 	service_queues();
 	InterruptUnmask(dev.irq, irq_id); /* the kernel masked it when it fired (TRK_MSK) */
 	return 0;
@@ -297,9 +309,10 @@ static int io_read(resmgr_context_t *ctp, io_read_t *msg, RESMGR_OCB_T *ocb)
 		return EOK;
 	}
 	if (p->count > 0) {
-		uint8_t tmp[VQ_BUF_SIZE];
+		static uint8_t tmp[READ_MAX];
 		size_t n = ring_take(p, tmp, want < sizeof tmp ? want : sizeof tmp);
 		MsgReply(ctp->rcvid, (long)n, tmp, n);
+		service_queues(); /* room again: take what the device was holding */
 		return _RESMGR_NOREPLY;
 	}
 	if (o->ioflag & O_NONBLOCK)
@@ -365,6 +378,7 @@ static int io_unblock(resmgr_context_t *ctp, io_pulse_t *msg, RESMGR_OCB_T *ocb)
 			if (p->waiting[i].rcvid == ctp->rcvid) {
 				p->waiting[i] = p->waiting[--p->n_waiting];
 				MsgError(ctp->rcvid, EINTR); /* a signal interrupted the read */
+				logv("blocked read on port %d interrupted by a signal", p->id);
 				return _RESMGR_NOREPLY;
 			}
 	return iofunc_unblock_default(ctp, msg, ocb);
@@ -379,8 +393,9 @@ static int io_read_status(resmgr_context_t *ctp, io_read_t *msg, RESMGR_OCB_T *o
 	if (status != EOK)
 		return status;
 	char text[2048];
-	int len = snprintf(text, sizeof text, "device: 1af4:%04x at B%u:D%u:F%u, irq %d, %d queues, %u interrupts\n",
-			   device_id, PCI_BUS(dev.bdf), PCI_DEV(dev.bdf), PCI_FUNC(dev.bdf), dev.irq, n_queues, interrupts);
+	int len = snprintf(text, sizeof text, "device: 1af4:%04x at B%u:D%u:F%u, irq %d (%s), %d queues, %u interrupts\n",
+			   device_id, PCI_BUS(dev.bdf), PCI_DEV(dev.bdf), PCI_FUNC(dev.bdf), dev.irq,
+			   dev.msix ? "MSI-X" : "INTx", n_queues, interrupts);
 	for (int i = 0; i < MAX_PORTS; i++)
 		if (ports[i].present)
 			len += snprintf(text + len, sizeof text - (size_t)len,
@@ -400,8 +415,9 @@ static int io_read_status(resmgr_context_t *ctp, io_read_t *msg, RESMGR_OCB_T *o
 int main(int argc, char **argv)
 {
 	unsigned index = 0;
-	for (int c; (c = getopt(argc, argv, "vd:")) != -1;) {
+	for (int c; (c = getopt(argc, argv, "vxd:")) != -1;) {
 		if (c == 'v') verbose = 1;
+		else if (c == 'x') dev.try_msix = true; /* MSI-X: delivered no interrupts on our QEMU image */
 		else if (c == 'd') index = (unsigned)atoi(optarg);
 	}
 	setvbuf(stdout, NULL, _IOLBF, 0);
@@ -473,8 +489,12 @@ int main(int argc, char **argv)
 	vdev_driver_ok(&dev);
 	vq_kick(&ctrl_rx);
 	send_ctrl(0, EV_DEVICE_READY, 1);
-	printf("devc-virtio-console: device B%u:D%u:F%u, irq %d, %d queues, multiport\n", PCI_BUS(dev.bdf),
-	       PCI_DEV(dev.bdf), PCI_FUNC(dev.bdf), dev.irq, n_queues);
+	printf("devc-virtio-console: device B%u:D%u:F%u, irq %d, %d queues, multiport%s%s%s\n", PCI_BUS(dev.bdf),
+	       PCI_DEV(dev.bdf), PCI_FUNC(dev.bdf), dev.irq, n_queues,
+	       dev.msix ? ", MSI-X" : ", INTx (MSI-X ", dev.msix ? "" : dev.msix_why, dev.msix ? "" : ")");
+	if (dev.msix)
+		printf("devc-virtio-console: %d MSI-X vectors allocated, queues use vector 0 (irq %d), %d refused\n",
+		       dev.msix_vectors, dev.irq, dev.vector_refused);
 
 	dispatch_context_t *ctp = dispatch_context_alloc(dpp);
 	for (;;) {

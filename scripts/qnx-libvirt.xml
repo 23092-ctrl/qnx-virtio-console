@@ -14,12 +14,25 @@
   <cpu mode='host-passthrough'/>
   <devices>
     <disk type='file' device='disk'>
-      <driver name='qemu' type='vmdk'/>
-      <source file='HOME/qnx-vm/output/disk-qemu.vmdk'/>
+      <driver name='qemu' type='raw'/>
+      <source file='HOME/qnx-vm/output/disk-qemu'/>
       <target dev='hda' bus='ide'/>
     </disk>
+    <!-- No devices QNX has no driver for: an idle device on a shared INTx line can keep our
+         interrupts from arriving. -->
+    <memballoon model='none'/>
+    <controller type='usb' model='none'/>
+    <!-- A modern-only (virtio 1.x) controller, as QEMU's disable-legacy=on. -->
+    <controller type='virtio-serial' index='0' model='virtio-non-transitional'>
+      <address type='pci' domain='0x0000' bus='0x00' slot='0x04' function='0x0'/>
+    </controller>
     <channel type='unix'>
       <target type='virtio' name='org.qemu.guest_agent.0'/>
+    </channel>
+    <!-- A second port for the data-path tests; its host end is a socket we connect to. -->
+    <channel type='unix'>
+      <source mode='bind' path='HOME/qnx-vm/test-port.sock'/>
+      <target type='virtio' name='org.example.test'/>
     </channel>
     <serial type='file'>
       <source path='HOME/qnx-vm/console-libvirt.log'/>
