@@ -2,7 +2,7 @@
 # Boots the QNX 8.0 image made by mkqnximage with a virtio-serial (virtio-console) device and two
 # ports: org.qemu.guest_agent.0 (for the guest agent) and org.example.test (for tests). Each
 # port's host end is a Unix socket in the VM directory. ssh -p 2222 root@localhost.
-#   scripts/run-qemu.sh [vm-dir]     (default ~/qnx-vm)
+#  scripts/run-qemu.sh [vm-dir]     (default ~/qnx-vm)
 set -euo pipefail
 VM=${1:-$HOME/qnx-vm}
 cd "$VM"
