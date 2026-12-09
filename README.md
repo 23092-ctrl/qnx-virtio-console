@@ -19,6 +19,9 @@ Built for the QNX Global Hackathon 2026, category **Low-level Software**.
 
 **Demo video (2 min):** https://youtu.be/JgSbW9v5JsM
 
+**Codelab (60 min):** [your first PCI driver on QNX 8.0](codelab/README.md): find the device,
+drive it through DMA queues, then with interrupts, in about 300 lines.
+
 ## Why
 
 QNX increasingly runs in virtual machines: software-defined-vehicle development, CI test farms,
@@ -153,6 +156,8 @@ python3 -m pytest tests/ -v          # with the libvirt domain
 | `tests/vport-test.c`, `tests/test_virtio.py` | QNX-side test tool and the host test suite |
 | `scripts/qnx-libvirt.xml` | libvirt domain (user session) with the agent channel and a test port |
 | `scripts/run-qemu.sh`, `scripts/start-guest.sh` | Plain QEMU with two ports; deploy and start on QNX |
+| `scripts/agent-exec.sh` | Runs a command on QNX through the guest agent (`guest-exec`) |
+| `codelab/` | Codelab: your first PCI driver on QNX 8.0 (three steps, tested) |
 
 ## License and credits
 
