@@ -17,6 +17,8 @@ Domain 'qnx' is being rebooted
 
 Built for the QNX Global Hackathon 2026, category **Low-level Software**.
 
+**Demo video (2 min):** https://youtu.be/JgSbW9v5JsM
+
 ## Why
 
 QNX increasingly runs in virtual machines: software-defined-vehicle development, CI test farms,

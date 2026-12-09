@@ -4,7 +4,7 @@
 - **Elevator pitch:** A virtio-console driver and a QEMU guest agent for QNX 8.0, so libvirt, Proxmox and OpenStack can see into and manage QNX virtual machines with their standard commands.
 - **Category:** Low-level Software
 - **Repository:** https://github.com/23092-ctrl/qnx-virtio-console
-- **Video:** `<VIDEO_URL>`
+- **Video:** https://youtu.be/JgSbW9v5JsM
 - **Built with:** qnx, c, virtio, pci, libvirt, qemu, python
 
 ---
